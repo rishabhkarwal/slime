@@ -22,12 +22,11 @@ class Agent:
         self.angle = angle
 
     def move(self):
-        dx, dy = sin(self.angle), cos(self.angle)
+        dx, dy = cos(self.angle), sin(self.angle)
 
         self.x += dx * self.speed
         self.y += dy * self.speed
 
-        # boundary check: if agent hits a wall; pick a new random direction
         if self.x < 0 or self.x >= WIDTH or self.y < 0 or self.y >= HEIGHT:
             self.x = min(WIDTH - 1, max(0, self.x))
             self.y = min(HEIGHT - 1, max(0, self.y))
