@@ -16,28 +16,32 @@ background = (0, 0, 15)
 mid_colour = (10, 20, 180)
 peak_colour = (0, 220, 255)
 
-N = 5_000_000
+N = 10_000_000
 speed = 1.5
 turn_speed = 0.8
 sensor_angle = np.pi / 4
 sensor_distance = 10.0
-decay_rate = 0.95
+decay_rate = 0.90
+deposit_amount = 0.005
+
+# algorithmic cheat: half-resolution diffusion maps
+MAP_WIDTH = WIDTH // 2
+MAP_HEIGHT = HEIGHT // 2
 
 # gpu data set up
-agents_data = np.zeros((N, 4), dtype=np.float32)
+agents_data = np.zeros((N, 3), dtype=np.float32)
 angles_init = np.random.uniform(0, np.pi * 2, N)
 radii = np.random.uniform(0, min(HEIGHT, WIDTH) * 0.2, N)
 
 agents_data[:, 0] = WIDTH / 2 + np.cos(angles_init) * radii  # x
 agents_data[:, 1] = HEIGHT / 2 + np.sin(angles_init) * radii # y
 agents_data[:, 2] = angles_init                              # angle
-agents_data[:, 3] = np.random.randint(1, 1000000, N)         # random seed for GLSL
 
 # send agent data to a gpu ssbo
 agent_buffer = ctx.buffer(agents_data.tobytes())
 
-trail_map = ctx.texture((WIDTH, HEIGHT), 1, dtype='f4')
-trail_map_next = ctx.texture((WIDTH, HEIGHT), 1, dtype='f4')
+trail_map = ctx.texture((MAP_WIDTH, MAP_HEIGHT), 1, dtype='f4')
+trail_map_next = ctx.texture((MAP_WIDTH, MAP_HEIGHT), 1, dtype='f4')
 
 trail_map.bind_to_image(0, read=True, write=True)
 trail_map_next.bind_to_image(1, read=True, write=True)
@@ -52,7 +56,6 @@ struct Agent {
     float x;
     float y;
     float angle;
-    float seed;
 };
 
 layout(std430, binding = 0) buffer AgentBuffer {
@@ -65,8 +68,12 @@ uniform float sensor_distance;
 uniform float sensor_angle;
 uniform float turn_speed;
 uniform float speed;
+uniform float deposit_amount;
+uniform int map_width;
+uniform int map_height;
 uniform int width;
 uniform int height;
+uniform uint frame;
 
 // gpu pseudo-random number generator
 uint hash(uint state) {
@@ -83,8 +90,9 @@ float random(inout uint state) {
 
 float sense(float a, float x, float y) {
     vec2 dir = vec2(cos(a), sin(a));
-    ivec2 pos = ivec2(x + dir.x * sensor_distance, y + dir.y * sensor_distance);
-    if (pos.x >= 0 && pos.x < width && pos.y >= 0 && pos.y < height) {
+    // scale coordinates down to match the half-resolution map
+    ivec2 pos = ivec2((x + dir.x * sensor_distance) * 0.5, (y + dir.y * sensor_distance) * 0.5);
+    if (pos.x >= 0 && pos.x < map_width && pos.y >= 0 && pos.y < map_height) {
         return imageLoad(trailMap, pos).r;
     }
     return 0.0;
@@ -95,7 +103,9 @@ void main() {
     if (i >= agents.length()) return;
 
     Agent ag = agents[i];
-    uint rng_state = uint(ag.seed);
+    
+    // dynamically derive seed without storing it in memory
+    uint rng_state = hash(i) ^ hash(frame) ^ hash(floatBitsToUint(ag.x));
 
     float weight_forward = sense(ag.angle, ag.x, ag.y);
     float weight_left = sense(ag.angle + sensor_angle, ag.x, ag.y);
@@ -122,12 +132,12 @@ void main() {
         ag.angle = random(rng_state) * 6.283185307;
     }
 
-    ag.seed = float(rng_state);
     agents[i] = ag;
 
-    ivec2 p = ivec2(ag.x, ag.y);
+    // deposit into the half-resolution map
+    ivec2 p = ivec2(ag.x * 0.5, ag.y * 0.5);
     float val = imageLoad(trailMap, p).r;
-    imageStore(trailMap, p, vec4(min(1.0, val + 0.1), 0.0, 0.0, 0.0));
+    imageStore(trailMap, p, vec4(min(1.0, val + deposit_amount), 0.0, 0.0, 0.0));
 }
 '''
 
@@ -139,25 +149,47 @@ layout(r32f, binding = 0) uniform image2D mapRead;
 layout(r32f, binding = 1) uniform image2D mapWrite;
 
 uniform float decay_rate;
-uniform int width;
-uniform int height;
+uniform int map_width;
+uniform int map_height;
+
+// shared memory cache for fast 3x3 convolution
+shared float tile[18][18];
 
 void main() {
-    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
-    if (pos.x >= width || pos.y >= height) return;
+    ivec2 gPos = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 lPos = ivec2(gl_LocalInvocationID.xy) + ivec2(1, 1);
+
+    // load center pixel into local cache
+    tile[lPos.y][lPos.x] = imageLoad(mapRead, gPos).r;
+
+    // load edge halos
+    if (gl_LocalInvocationID.x == 0)  tile[lPos.y][0]  = imageLoad(mapRead, gPos + ivec2(-1, 0)).r;
+    if (gl_LocalInvocationID.x == 15) tile[lPos.y][17] = imageLoad(mapRead, gPos + ivec2(1, 0)).r;
+    if (gl_LocalInvocationID.y == 0)  tile[0][lPos.x]  = imageLoad(mapRead, gPos + ivec2(0, -1)).r;
+    if (gl_LocalInvocationID.y == 15) tile[17][lPos.x] = imageLoad(mapRead, gPos + ivec2(0, 1)).r;
+
+    // load corner halos
+    if (gl_LocalInvocationID.x == 0  && gl_LocalInvocationID.y == 0)  tile[0][0]   = imageLoad(mapRead, gPos + ivec2(-1, -1)).r;
+    if (gl_LocalInvocationID.x == 15 && gl_LocalInvocationID.y == 0)  tile[0][17]  = imageLoad(mapRead, gPos + ivec2(1, -1)).r;
+    if (gl_LocalInvocationID.x == 0  && gl_LocalInvocationID.y == 15) tile[17][0]  = imageLoad(mapRead, gPos + ivec2(-1, 1)).r;
+    if (gl_LocalInvocationID.x == 15 && gl_LocalInvocationID.y == 15) tile[17][17] = imageLoad(mapRead, gPos + ivec2(1, 1)).r;
+
+    memoryBarrierShared();
+    barrier();
+
+    if (gPos.x >= map_width || gPos.y >= map_height) return;
 
     float sum = 0.0;
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
-            ivec2 p = pos + ivec2(dx, dy);
-            if (p.x >= 0 && p.x < width && p.y >= 0 && p.y < height) {
-                sum += imageLoad(mapRead, p).r;
-            }
+            sum += tile[lPos.y + dy][lPos.x + dx];
         }
     }
+    
     float val = (sum / 9.0) * decay_rate;
     if (val < 0.01) val = 0.0;
-    imageStore(mapWrite, pos, vec4(val, 0.0, 0.0, 0.0));
+    
+    imageStore(mapWrite, gPos, vec4(val, 0.0, 0.0, 0.0));
 }
 '''
 
@@ -165,18 +197,20 @@ void main() {
 agent_prog = ctx.compute_shader(agent_shader_source)
 agent_prog['width'].value = WIDTH
 agent_prog['height'].value = HEIGHT
+agent_prog['map_width'].value = MAP_WIDTH
+agent_prog['map_height'].value = MAP_HEIGHT
 agent_prog['sensor_distance'].value = sensor_distance
 agent_prog['sensor_angle'].value = sensor_angle
 agent_prog['turn_speed'].value = turn_speed
 agent_prog['speed'].value = speed
+agent_prog['deposit_amount'].value = deposit_amount
 
 blur_prog = ctx.compute_shader(blur_shader_source)
-blur_prog['width'].value = WIDTH
-blur_prog['height'].value = HEIGHT
+blur_prog['map_width'].value = MAP_WIDTH
+blur_prog['map_height'].value = MAP_HEIGHT
 blur_prog['decay_rate'].value = decay_rate
 
 # rendering pipeline: vertex & fragment shaders
-
 render_prog = ctx.program(
     vertex_shader='''
         #version 330
@@ -222,10 +256,11 @@ vao = ctx.vertex_array(render_prog, [(quad_buffer, '2f', 'in_vert')])
 def main():
     global trail_map, trail_map_next
     
-    # calculate compute shader group sizes based on screen and agent counts
     agent_groups = int(np.ceil(N / 1024))
-    blur_group_x = int(np.ceil(WIDTH / 16))
-    blur_group_y = int(np.ceil(HEIGHT / 16))
+    blur_group_x = int(np.ceil(MAP_WIDTH / 16))
+    blur_group_y = int(np.ceil(MAP_HEIGHT / 16))
+    
+    frame_count = 0
 
     while 1:
         for event in pygame.event.get():
@@ -233,6 +268,9 @@ def main():
                 pygame.quit(); exit()
 
         # gpu update agent pass
+        agent_prog['frame'].value = frame_count
+        frame_count += 1
+        
         agent_buffer.bind_to_storage_buffer(0)
         agent_prog.run(group_x=agent_groups)
 
@@ -251,7 +289,6 @@ def main():
         vao.render(moderngl.TRIANGLE_STRIP)
 
         pygame.display.flip()
-
         clock.tick(fps)
 
 if __name__ == '__main__':
