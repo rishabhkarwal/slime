@@ -12,15 +12,31 @@ pygame.display.set_mode([WIDTH, HEIGHT], pygame.OPENGL | pygame.DOUBLEBUF | pyga
 
 ctx = moderngl.create_context()
 
-background = (0, 0, 15)
-mid_colour = (10, 20, 180)
-peak_colour = (0, 220, 255)
+# up to 16
+colours = [
+    (4, 4, 12),       # background
+    (15, 10, 35),
+    (28, 14, 60),
+    (45, 15, 85),
+    (68, 12, 107),    # low intensity
+    (95, 10, 120),
+    (125, 8, 120),
+    (160, 15, 110),
+    (195, 25, 90),    # mid intensity
+    (225, 45, 65), 
+    (245, 80, 40),
+    (255, 120, 20),
+    (255, 165, 10),   # high intensity
+    (255, 210, 30),
+    (255, 240, 100),
+    (255, 255, 255)
+]
 
 N = 10_000_000
 speed = 1.5
 turn_speed = 0.8
 sensor_angle = np.pi / 4
-sensor_distance = 10.0
+sensor_distance = 12.0
 decay_rate = 0.90
 deposit_amount = 0.005
 
@@ -224,30 +240,43 @@ render_prog = ctx.program(
     fragment_shader='''
         #version 330
         uniform sampler2D tex;
-        uniform vec3 bg;
-        uniform vec3 mid;
-        uniform vec3 peak;
+        uniform vec3 colours[16]; // buffer for up to 16 colours
+        uniform int num_colours;
         in vec2 uv;
         out vec4 f_color;
         
         void main() {
-            float t = texture(tex, vec2(uv.x, 1.0 - uv.y)).r;
-            vec3 color;
-            if (t < 0.5) {
-                float f = min(t * 2.0, 1.0);
-                color = mix(bg, mid, f);
-            } else {
-                float f = min((t - 0.5) * 2.0, 1.0);
-                color = mix(mid, peak, f);
+            float t = clamp(texture(tex, vec2(uv.x, 1.0 - uv.y)).r, 0.0, 1.0);
+            
+            // map the 0.0 -> 1.0 intensity across the number of segments
+            float scaled_t = t * float(num_colours - 1);
+            int idx = int(scaled_t);
+            float f = fract(scaled_t);
+            
+            // prevent array out-of-bounds when intensity is exactly 1.0
+            if (idx >= num_colours - 1) {
+                idx = num_colours - 2;
+                f = 1.0;
             }
+            
+            // blend the two relevant colours
+            vec3 color = mix(colours[idx], colours[idx + 1], f);
+            
             f_color = vec4(color / 255.0, 1.0);
         }
     '''
 )
 
-render_prog['bg'].value = tuple(background)
-render_prog['mid'].value = tuple(mid_colour)
-render_prog['peak'].value = tuple(peak_colour)
+render_prog['num_colours'].value = len(colours)
+# pad the array to match the glsl size (16 vec3s) using a list of tuples
+padded_colours = []
+for i in range(16):
+    if i < len(colours):
+        padded_colours.append(tuple(colours[i]))
+    else:
+        padded_colours.append((0, 0, 0)) # fill unused slots with black tuples
+
+render_prog['colours'].value = tuple(padded_colours)
 
 quad_buffer = ctx.buffer(np.array([-1.0, -1.0,  1.0, -1.0,  -1.0, 1.0,  1.0, 1.0], dtype='f4'))
 vao = ctx.vertex_array(render_prog, [(quad_buffer, '2f', 'in_vert')])
