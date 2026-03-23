@@ -1,13 +1,12 @@
 from sys import exit
-from math import sin, cos, pi
-from random import uniform
+import numpy as np
 import pygame
 pygame.init()
 
 clock = pygame.time.Clock()
 fps = 60
 
-WIDTH, HEIGHT = 200, 200
+WIDTH, HEIGHT = 500, 500
 screen = pygame.display.set_mode([WIDTH, HEIGHT], pygame.NOFRAME)
 
 background = (40, 44, 52)
@@ -15,136 +14,91 @@ accent = (255, 251, 237)
 
 font = pygame.font.SysFont("consolas", 25)
 
-class Agent:
-    speed = 2
-    turn_speed = 1
-    sensor_angle = pi / 4
-    sensor_distance = 9
-    def __init__(self, position, angle):
-        self.x, self.y = position
-        self.angle = angle
+N = 50000
+speed = 2
+turn_speed = 1
+sensor_angle = np.pi / 4
+sensor_distance = 9
+decay_rate = 0.9
 
-    def sense(self, environment, angle_offset):
-        sensor_angle = self.angle + angle_offset
-        
-        dx, dy = cos(sensor_angle), sin(sensor_angle)
-        
-        sensor_x = int(self.x + dx * self.sensor_distance)
-        sensor_y = int(self.y + dy * self.sensor_distance)
+agents_x = np.random.uniform(0, WIDTH, N)
+agents_y = np.random.uniform(0, HEIGHT, N)
+agents_angle = np.random.uniform(0, np.pi * 2, N)
 
-        return environment.get_concentration(sensor_x, sensor_y)
+trail_map = np.zeros((WIDTH, HEIGHT), dtype=np.float32)
+display_array = np.zeros((WIDTH, HEIGHT, 3), dtype=np.uint8)
 
-    def steer(self, environment):
-        _forward = self.sense(environment, 0)
-        _left = self.sense(environment, self.sensor_angle)
-        _right = self.sense(environment, -self.sensor_angle)
-        
-        random_steer = uniform(0, 1)
-        
-        if _forward > _left and _forward > _right:
-            pass 
-        elif _forward < _left and _forward < _right:
-            self.angle += (random_steer - 0.5) * 2 * self.turn_speed
-        elif _right > _left:
-            self.angle -= random_steer * self.turn_speed
-        elif _left > _right:
-            self.angle += random_steer * self.turn_speed
+def sense(x_coords, y_coords, angles, angle_offset, grid):
+    sensor_angle_offset = angles + angle_offset
 
-    def move(self):
-        dx, dy = cos(self.angle), sin(self.angle)
+    dx, dy = np.cos(sensor_angle_offset), np.sin(sensor_angle_offset)
 
-        self.x += dx * self.speed
-        self.y += dy * self.speed
+    sensor_x = x_coords + dx * sensor_distance
+    sensor_y = y_coords + dy * sensor_distance
 
-        if self.x < 0 or self.x >= WIDTH or self.y < 0 or self.y >= HEIGHT:
-            self.x = min(WIDTH - 1, max(0, self.x))
-            self.y = min(HEIGHT - 1, max(0, self.y))
-            self.angle = uniform(0, pi * 2)
+    _x = sensor_x.astype(int)
+    _y = sensor_y.astype(int)
+    
+    valid_mask = (_x >= 0) & (_x < WIDTH) & (_y >= 0) & (_y < HEIGHT)
 
-    def trail(self, environment):
-        environment.deposit(self.x, self.y, 0.5)
-
-    def draw(self):
-        pygame.draw.circle(screen, accent, (int(self.x), int(self.y)), 1)
-
-class Environment:
-    def __init__(self, width, height):
-        self.width = width
-        self.height = height
-
-        self.grid = [[0.0 for _ in range(height)] for _ in range(width)]
-
-        self.decay_rate = 0.9
-        self.trail_surface = pygame.Surface((width, height), pygame.SRCALPHA)
-
-    def deposit(self, x, y, amount):
-        _x, _y = int(x), int(y)
-        self.grid[_x][_y] = min(1.0, self.grid[_x][_y] + amount)
-
-    def diffuse_and_decay(self):
-        # Create a temporary grid to hold the blurred values
-        _grid = [[0.0 for _ in range(self.height)] for _ in range(self.width)]
-        
-        for x in range(self.width):
-            for y in range(self.height):
-                value = 0.0
-                
-                for dx in range(-1, 2):
-                    for dy in range(-1, 2):
-                        _x = x + dx
-                        _y = y + dy
-                        
-                        if 0 <= _x < self.width and 0 <= _y < self.height:
-                            value += self.grid[_x][_y]
-
-                blur = value / 9.0
-                
-                blur = blur * self.decay_rate
-
-                if blur < 0.01:
-                    blur = 0.0
-
-                _grid[x][y] = blur
-
-        self.grid = _grid
-
-    def get_concentration(self, x, y):
-        if 0 <= x < self.width and 0 <= y < self.height:
-            return self.grid[x][y]
-        return 0.0
-
-    def draw(self):
-        self.trail_surface.fill((0, 0, 0, 0))
-
-        for x in range(self.width):
-            for y in range(self.height):
-                value = self.grid[x][y]
-                if value > 0:
-                    alpha = int(value * 255)
-                    colour = (accent[0], accent[1], accent[2], alpha)
-                    self.trail_surface.set_at((x, y), colour)
-
-        screen.blit(self.trail_surface, (0, 0))
+    readings = np.zeros(N, dtype=np.float32)
+    readings[valid_mask] = grid[_x[valid_mask], _y[valid_mask]]
+    
+    return readings
 
 def main():
-    N = 100
-    environment = Environment(WIDTH, HEIGHT)
-    agents = [Agent((uniform(0, WIDTH), uniform(0, HEIGHT)), uniform(0, pi * 2)) for _ in range(N)]
+    global agents_x, agents_y, agents_angle, trail_map
+    
     while 1:
         for event in pygame.event.get():
             if (event.type == pygame.QUIT) or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                 pygame.quit(); exit()
 
-        screen.fill(background)
+        _forward = sense(agents_x, agents_y, agents_angle, 0.0, trail_map)
+        _left = sense(agents_x, agents_y, agents_angle, sensor_angle, trail_map)
+        _right = sense(agents_x, agents_y, agents_angle, -sensor_angle, trail_map)
+        
+        random_steer = np.random.uniform(0, 1, N)
+        
+        stay_forward = (_forward > _left) & (_forward > _right)
+        turn_random = (_forward < _left) & (_forward < _right)
+        turn_right = (_right > _left) & ~stay_forward & ~turn_random
+        turn_left = (_left > _right) & ~stay_forward & ~turn_random
+        
+        agents_angle[turn_random] += (random_steer[turn_random] - 0.5) * 2 * turn_speed
+        agents_angle[turn_right] -= random_steer[turn_right] * turn_speed
+        agents_angle[turn_left] += random_steer[turn_left] * turn_speed
 
-        environment.diffuse_and_decay()
-        environment.draw()
+        dx, dy = np.cos(agents_angle), np.sin(agents_angle)
 
-        for agent in agents:
-            agent.steer(environment)
-            agent.move()
-            agent.trail(environment)
-            agent.draw()
+        agents_x += dx * speed
+        agents_y += dy * speed
+        
+        out_of_bounds = (agents_x < 0) | (agents_x >= WIDTH) | (agents_y < 0) | (agents_y >= HEIGHT)
+        
+        agents_x = np.clip(agents_x, 0, WIDTH - 1.001)
+        agents_y = np.clip(agents_y, 0, HEIGHT - 1.001)
+        
+        agents_angle[out_of_bounds] = np.random.uniform(0, np.pi * 2, np.sum(out_of_bounds))
+
+        _x = agents_x.astype(int)
+        _y = agents_y.astype(int)
+        np.add.at(trail_map, (_x, _y), 0.8)
+        
+        np.clip(trail_map, 0.0, 1.0, out=trail_map)
+        
+        trail_map *= decay_rate
+        trail_map[trail_map < 0.01] = 0.0
+
+        r = background[0] + (accent[0] - background[0]) * trail_map
+        g = background[1] + (accent[1] - background[1]) * trail_map
+        b = background[2] + (accent[2] - background[2]) * trail_map
+        
+        display_array[..., 0] = r
+        display_array[..., 1] = g
+        display_array[..., 2] = b
+
+        pygame.surfarray.blit_array(screen, display_array)
 
         screen.blit(font.render(f"FPS: {clock.get_fps() :.0f}", True, accent), (10, 10))
 
