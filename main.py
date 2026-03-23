@@ -7,7 +7,7 @@ pygame.init()
 clock = pygame.time.Clock()
 fps = 60
 
-WIDTH, HEIGHT = 300, 300
+WIDTH, HEIGHT = 200, 200
 screen = pygame.display.set_mode([WIDTH, HEIGHT], pygame.NOFRAME)
 
 background = (40, 44, 52)
@@ -17,9 +17,38 @@ font = pygame.font.SysFont("consolas", 25)
 
 class Agent:
     speed = 2
+    turn_speed = 1
+    sensor_angle = pi / 4
+    sensor_distance = 9
     def __init__(self, position, angle):
         self.x, self.y = position
         self.angle = angle
+
+    def sense(self, environment, angle_offset):
+        sensor_angle = self.angle + angle_offset
+        
+        dx, dy = cos(sensor_angle), sin(sensor_angle)
+        
+        sensor_x = int(self.x + dx * self.sensor_distance)
+        sensor_y = int(self.y + dy * self.sensor_distance)
+
+        return environment.get_concentration(sensor_x, sensor_y)
+
+    def steer(self, environment):
+        _forward = self.sense(environment, 0)
+        _left = self.sense(environment, self.sensor_angle)
+        _right = self.sense(environment, -self.sensor_angle)
+        
+        random_steer = uniform(0, 1)
+        
+        if _forward > _left and _forward > _right:
+            pass 
+        elif _forward < _left and _forward < _right:
+            self.angle += (random_steer - 0.5) * 2 * self.turn_speed
+        elif _right > _left:
+            self.angle -= random_steer * self.turn_speed
+        elif _left > _right:
+            self.angle += random_steer * self.turn_speed
 
     def move(self):
         dx, dy = cos(self.angle), sin(self.angle)
@@ -79,6 +108,11 @@ class Environment:
 
         self.grid = _grid
 
+    def get_concentration(self, x, y):
+        if 0 <= x < self.width and 0 <= y < self.height:
+            return self.grid[x][y]
+        return 0.0
+
     def draw(self):
         self.trail_surface.fill((0, 0, 0, 0))
 
@@ -107,6 +141,7 @@ def main():
         environment.draw()
 
         for agent in agents:
+            agent.steer(environment)
             agent.move()
             agent.trail(environment)
             agent.draw()
