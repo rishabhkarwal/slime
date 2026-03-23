@@ -7,28 +7,31 @@ pygame.init()
 clock = pygame.time.Clock()
 fps = 60
 
-WIDTH, HEIGHT = 800, 800
+WIDTH, HEIGHT = 300, 300
 screen = pygame.display.set_mode([WIDTH, HEIGHT], pygame.NOFRAME)
 
-background = (40, 44, 52)
+background = (0, 0, 15)
 accent = (255, 251, 237)
+mid_colour = (10, 20, 180)
+peak_colour = (0, 220, 255)
 
 font = pygame.font.SysFont("consolas", 25)
 
-N = 50000
-speed = 2.0
-turn_speed = 0.5
-sensor_angle = np.pi / 8
-sensor_distance = 12.0
-decay_rate = 0.9
+N = 10000
+speed = 1.5
+turn_speed = 0.4
+sensor_angle = np.pi / 4
+sensor_distance = 9.0
+decay_rate = 0.95
 
-agents_x = np.random.uniform(0, WIDTH, N)
-agents_y = np.random.uniform(0, HEIGHT, N)
-agents_angle = np.random.uniform(0, np.pi * 2, N)
+angles_init = np.random.uniform(0, np.pi * 2, N)
+radii = np.random.uniform(0, min(HEIGHT, WIDTH) * 0.2, N)
+agents_x = WIDTH  / 2 + np.cos(angles_init) * radii
+agents_y = HEIGHT / 2 + np.sin(angles_init) * radii
+agents_angle = angles_init
 
-trail_map = np.zeros((WIDTH, HEIGHT), dtype=np.float32)
-display_array = np.zeros((WIDTH, HEIGHT, 3), dtype=np.uint8)
-
+trail_map = np.zeros((HEIGHT, WIDTH), dtype=np.float32)
+display_array = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
 blur_kernel = np.ones((3, 3), dtype=np.float32) / 9.0
 
 def sense(x_coords, y_coords, angles, angle_offset, grid):
@@ -39,19 +42,21 @@ def sense(x_coords, y_coords, angles, angle_offset, grid):
     sensor_x = x_coords + dx * sensor_distance
     sensor_y = y_coords + dy * sensor_distance
 
-    _x = sensor_x.astype(int)
-    _y = sensor_y.astype(int)
-    
+    _x, _y = sensor_x.astype(int), sensor_y.astype(int)
+
     valid_mask = (_x >= 0) & (_x < WIDTH) & (_y >= 0) & (_y < HEIGHT)
 
     readings = np.zeros(N, dtype=np.float32)
-    readings[valid_mask] = grid[_x[valid_mask], _y[valid_mask]]
-    
+    readings[valid_mask] = grid[_y[valid_mask], _x[valid_mask]]
+
     return readings
 
 def main():
     global agents_x, agents_y, agents_angle, trail_map
-    
+    bg = np.array(background, dtype=np.float32)
+    mid = np.array(mid_colour, dtype=np.float32)
+    peak = np.array(peak_colour, dtype=np.float32)
+
     while 1:
         for event in pygame.event.get():
             if (event.type == pygame.QUIT) or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
@@ -76,34 +81,34 @@ def main():
 
         agents_x += dx * speed
         agents_y += dy * speed
-        
+
         out_of_bounds = (agents_x < 0) | (agents_x >= WIDTH) | (agents_y < 0) | (agents_y >= HEIGHT)
-        
-        agents_x = np.clip(agents_x, 0, WIDTH - 1.001)
+
+        agents_x = np.clip(agents_x, 0, WIDTH  - 1.001)
         agents_y = np.clip(agents_y, 0, HEIGHT - 1.001)
-        
         agents_angle[out_of_bounds] = np.random.uniform(0, np.pi * 2, np.sum(out_of_bounds))
 
-        _x = agents_x.astype(int)
-        _y = agents_y.astype(int)
-        np.add.at(trail_map, (_x, _y), 0.8)
-        
-        trail_map = convolve(trail_map, blur_kernel, mode='constant', cval=0.0)
-        
+        _x,_y = agents_x.astype(int), agents_y.astype(int)
+
+        np.add.at(trail_map, (_y, _x), 1.0)
         np.clip(trail_map, 0.0, 1.0, out=trail_map)
-        
+
+        trail_map = convolve(trail_map, blur_kernel, mode='constant', cval=0.0)
+
+        np.clip(trail_map, 0.0, 1.0, out=trail_map)
+
         trail_map *= decay_rate
         trail_map[trail_map < 0.01] = 0.0
 
-        r = background[0] + (accent[0] - background[0]) * trail_map
-        g = background[1] + (accent[1] - background[1]) * trail_map
-        b = background[2] + (accent[2] - background[2]) * trail_map
-        
-        display_array[..., 0] = r
-        display_array[..., 1] = g
-        display_array[..., 2] = b
+        t = trail_map[..., np.newaxis]
+        low    = bg  + (mid  - bg)  * np.minimum(t * 2, 1.0)
+        high   = mid + (peak - mid) * np.clip((t - 0.5) * 2, 0.0, 1.0)
 
-        pygame.surfarray.blit_array(screen, display_array)
+        blended = np.where(t < 0.5, low, high)
+
+        display_array[:] = np.clip(blended, 0, 255).astype(np.uint8)
+
+        pygame.surfarray.blit_array(screen, display_array.transpose(1, 0, 2))
 
         screen.blit(font.render(f"FPS: {clock.get_fps() :.0f}", True, accent), (10, 10))
 
