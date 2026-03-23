@@ -1,12 +1,13 @@
 from sys import exit
 import numpy as np
+from scipy.ndimage import convolve
 import pygame
 pygame.init()
 
 clock = pygame.time.Clock()
 fps = 60
 
-WIDTH, HEIGHT = 500, 500
+WIDTH, HEIGHT = 800, 800
 screen = pygame.display.set_mode([WIDTH, HEIGHT], pygame.NOFRAME)
 
 background = (40, 44, 52)
@@ -15,10 +16,10 @@ accent = (255, 251, 237)
 font = pygame.font.SysFont("consolas", 25)
 
 N = 50000
-speed = 2
-turn_speed = 1
-sensor_angle = np.pi / 4
-sensor_distance = 9
+speed = 2.0
+turn_speed = 0.5
+sensor_angle = np.pi / 8
+sensor_distance = 12.0
 decay_rate = 0.9
 
 agents_x = np.random.uniform(0, WIDTH, N)
@@ -27,6 +28,8 @@ agents_angle = np.random.uniform(0, np.pi * 2, N)
 
 trail_map = np.zeros((WIDTH, HEIGHT), dtype=np.float32)
 display_array = np.zeros((WIDTH, HEIGHT, 3), dtype=np.uint8)
+
+blur_kernel = np.ones((3, 3), dtype=np.float32) / 9.0
 
 def sense(x_coords, y_coords, angles, angle_offset, grid):
     sensor_angle_offset = angles + angle_offset
@@ -84,6 +87,8 @@ def main():
         _x = agents_x.astype(int)
         _y = agents_y.astype(int)
         np.add.at(trail_map, (_x, _y), 0.8)
+        
+        trail_map = convolve(trail_map, blur_kernel, mode='constant', cval=0.0)
         
         np.clip(trail_map, 0.0, 1.0, out=trail_map)
         
