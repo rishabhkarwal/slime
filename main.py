@@ -1,13 +1,13 @@
 from sys import exit
 import numpy as np
-from scipy.ndimage import convolve
+from numba import njit
 import pygame
 pygame.init()
 
 clock = pygame.time.Clock()
 fps = 60
 
-WIDTH, HEIGHT = 300, 300
+WIDTH, HEIGHT = 1400, 700
 screen = pygame.display.set_mode([WIDTH, HEIGHT], pygame.NOFRAME)
 
 background = (0, 0, 15)
@@ -17,12 +17,12 @@ peak_colour = (0, 220, 255)
 
 font = pygame.font.SysFont("consolas", 25)
 
-N = 10000
-speed = 1.5
-turn_speed = 0.4
-sensor_angle = np.pi / 4
-sensor_distance = 9.0
-decay_rate = 0.95
+N = 100000
+speed = 2
+turn_speed = 1.2
+sensor_angle = np.pi / 8
+sensor_distance = 10
+decay_rate = 0.99
 
 angles_init = np.random.uniform(0, np.pi * 2, N)
 radii = np.random.uniform(0, min(HEIGHT, WIDTH) * 0.2, N)
@@ -32,88 +32,137 @@ agents_angle = angles_init
 
 trail_map = np.zeros((HEIGHT, WIDTH), dtype=np.float32)
 display_array = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
-blur_kernel = np.ones((3, 3), dtype=np.float32) / 9.0
 
-def sense(x_coords, y_coords, angles, angle_offset, grid):
-    sensor_angle_offset = angles + angle_offset
+bg_arr = np.array(background, dtype=np.float32)
+mid_arr = np.array(mid_colour, dtype=np.float32)
+peak_arr = np.array(peak_colour, dtype=np.float32)
 
-    dx, dy = np.cos(sensor_angle_offset), np.sin(sensor_angle_offset)
 
-    sensor_x = x_coords + dx * sensor_distance
-    sensor_y = y_coords + dy * sensor_distance
+@njit
+def update_agents(x_arr, y_arr, angle_arr, grid, width, height, sens_dist, sens_angle, t_speed, m_speed):
+    for i in range(len(x_arr)):
+        x = x_arr[i]
+        y = y_arr[i]
+        angle = angle_arr[i]
 
-    _x, _y = sensor_x.astype(int), sensor_y.astype(int)
+        # sense
+        weight_forward = 0.0
+        weight_left = 0.0
+        weight_right = 0.0
 
-    valid_mask = (_x >= 0) & (_x < WIDTH) & (_y >= 0) & (_y < HEIGHT)
+        ## forward sensor
+        fx = int(x + np.cos(angle) * sens_dist)
+        fy = int(y + np.sin(angle) * sens_dist)
+        if 0 <= fx < width and 0 <= fy < height:
+            weight_forward = grid[fy, fx]
 
-    readings = np.zeros(N, dtype=np.float32)
-    readings[valid_mask] = grid[_y[valid_mask], _x[valid_mask]]
+        ## left sensor
+        lx = int(x + np.cos(angle + sens_angle) * sens_dist)
+        ly = int(y + np.sin(angle + sens_angle) * sens_dist)
+        if 0 <= lx < width and 0 <= ly < height:
+            weight_left = grid[ly, lx]
 
-    return readings
+        ## right sensor
+        rx = int(x + np.cos(angle - sens_angle) * sens_dist)
+        ry = int(y + np.sin(angle - sens_angle) * sens_dist)
+        if 0 <= rx < width and 0 <= ry < height:
+            weight_right = grid[ry, rx]
+
+        # steer
+        random_steer = np.random.uniform(0.0, 1.0)
+        if weight_forward > weight_left and weight_forward > weight_right:
+            pass
+        elif weight_forward < weight_left and weight_forward < weight_right:
+            angle += (random_steer - 0.5) * 2.0 * t_speed
+        elif weight_right > weight_left:
+            angle -= random_steer * t_speed
+        elif weight_left > weight_right:
+            angle += random_steer * t_speed
+
+        # move
+        x += np.cos(angle) * m_speed
+        y += np.sin(angle) * m_speed
+
+        # boundary check
+        if x < 0 or x >= width or y < 0 or y >= height:
+            x = min(width - 1.001, max(0.0, x))
+            y = min(height - 1.001, max(0.0, y))
+            angle = np.random.uniform(0.0, 2.0 * np.pi)
+
+        # update arrays
+        x_arr[i] = x
+        y_arr[i] = y
+        angle_arr[i] = angle
+
+        # deposit
+        ix = int(x)
+        iy = int(y)
+        grid[iy, ix] = min(1.0, grid[iy, ix] + 1.0)
+
+@njit
+def diffuse_and_decay(grid, decay):
+    h, w = grid.shape
+    new_grid = np.zeros_like(grid)
+    
+    for y in range(1, h - 1):
+        for x in range(1, w - 1):
+            total = (
+                grid[y-1, x-1] + grid[y-1, x] + grid[y-1, x+1] +
+                grid[y,   x-1] + grid[y,   x] + grid[y,   x+1] +
+                grid[y+1, x-1] + grid[y+1, x] + grid[y+1, x+1]
+            )
+            val = (total / 9.0) * decay
+            
+            if val < 0.01:
+                val = 0.0
+                
+            new_grid[y, x] = val
+            
+    return new_grid
+
+@njit
+def render_colours(grid, display, bg, mid, peak):
+    h, w = grid.shape
+    for y in range(h):
+        for x in range(w):
+            t = grid[y, x]
+            if t < 0.5:
+                factor = min(t * 2.0, 1.0)
+                r = bg[0] + (mid[0] - bg[0]) * factor
+                g = bg[1] + (mid[1] - bg[1]) * factor
+                b = bg[2] + (mid[2] - bg[2]) * factor
+            else:
+                factor = min((t - 0.5) * 2.0, 1.0)
+                r = mid[0] + (peak[0] - mid[0]) * factor
+                g = mid[1] + (peak[1] - mid[1]) * factor
+                b = mid[2] + (peak[2] - mid[2]) * factor
+            
+            display[y, x, 0] = min(max(int(r), 0), 255)
+            display[y, x, 1] = min(max(int(g), 0), 255)
+            display[y, x, 2] = min(max(int(b), 0), 255)
+
 
 def main():
     global agents_x, agents_y, agents_angle, trail_map
-    bg = np.array(background, dtype=np.float32)
-    mid = np.array(mid_colour, dtype=np.float32)
-    peak = np.array(peak_colour, dtype=np.float32)
-
+    
     while 1:
         for event in pygame.event.get():
             if (event.type == pygame.QUIT) or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                 pygame.quit(); exit()
 
-        _forward = sense(agents_x, agents_y, agents_angle, 0.0, trail_map)
-        _left = sense(agents_x, agents_y, agents_angle, sensor_angle, trail_map)
-        _right = sense(agents_x, agents_y, agents_angle, -sensor_angle, trail_map)
-        
-        random_steer = np.random.uniform(0, 1, N)
-        
-        stay_forward = (_forward > _left) & (_forward > _right)
-        turn_random = (_forward < _left) & (_forward < _right)
-        turn_right = (_right > _left) & ~stay_forward & ~turn_random
-        turn_left = (_left > _right) & ~stay_forward & ~turn_random
-        
-        agents_angle[turn_random] += (random_steer[turn_random] - 0.5) * 2 * turn_speed
-        agents_angle[turn_right] -= random_steer[turn_right] * turn_speed
-        agents_angle[turn_left] += random_steer[turn_left] * turn_speed
+        update_agents(
+            agents_x, agents_y, agents_angle, trail_map, 
+            WIDTH, HEIGHT, sensor_distance, sensor_angle, turn_speed, speed
+        )
 
-        dx, dy = np.cos(agents_angle), np.sin(agents_angle)
+        trail_map = diffuse_and_decay(trail_map, decay_rate)
 
-        agents_x += dx * speed
-        agents_y += dy * speed
-
-        out_of_bounds = (agents_x < 0) | (agents_x >= WIDTH) | (agents_y < 0) | (agents_y >= HEIGHT)
-
-        agents_x = np.clip(agents_x, 0, WIDTH  - 1.001)
-        agents_y = np.clip(agents_y, 0, HEIGHT - 1.001)
-        agents_angle[out_of_bounds] = np.random.uniform(0, np.pi * 2, np.sum(out_of_bounds))
-
-        _x,_y = agents_x.astype(int), agents_y.astype(int)
-
-        np.add.at(trail_map, (_y, _x), 1.0)
-        np.clip(trail_map, 0.0, 1.0, out=trail_map)
-
-        trail_map = convolve(trail_map, blur_kernel, mode='constant', cval=0.0)
-
-        np.clip(trail_map, 0.0, 1.0, out=trail_map)
-
-        trail_map *= decay_rate
-        trail_map[trail_map < 0.01] = 0.0
-
-        t = trail_map[..., np.newaxis]
-        low    = bg  + (mid  - bg)  * np.minimum(t * 2, 1.0)
-        high   = mid + (peak - mid) * np.clip((t - 0.5) * 2, 0.0, 1.0)
-
-        blended = np.where(t < 0.5, low, high)
-
-        display_array[:] = np.clip(blended, 0, 255).astype(np.uint8)
+        render_colours(trail_map, display_array, bg_arr, mid_arr, peak_arr)
 
         pygame.surfarray.blit_array(screen, display_array.transpose(1, 0, 2))
 
         screen.blit(font.render(f"FPS: {clock.get_fps() :.0f}", True, accent), (10, 10))
-
         pygame.display.update()
-
         clock.tick(fps)
 
 if __name__ == '__main__':
