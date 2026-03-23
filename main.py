@@ -7,7 +7,7 @@ pygame.init()
 clock = pygame.time.Clock()
 fps = 60
 
-WIDTH, HEIGHT = 500, 500
+WIDTH, HEIGHT = 300, 300
 screen = pygame.display.set_mode([WIDTH, HEIGHT], pygame.NOFRAME)
 
 background = (40, 44, 52)
@@ -52,13 +52,32 @@ class Environment:
         _x, _y = int(x), int(y)
         self.grid[_x][_y] = min(1.0, self.grid[_x][_y] + amount)
 
-    def decay(self):
+    def diffuse_and_decay(self):
+        # Create a temporary grid to hold the blurred values
+        _grid = [[0.0 for _ in range(self.height)] for _ in range(self.width)]
+        
         for x in range(self.width):
             for y in range(self.height):
-                self.grid[x][y] *= self.decay_rate
+                value = 0.0
                 
-                if self.grid[x][y] < 0.01:
-                    self.grid[x][y] = 0.0
+                for dx in range(-1, 2):
+                    for dy in range(-1, 2):
+                        _x = x + dx
+                        _y = y + dy
+                        
+                        if 0 <= _x < self.width and 0 <= _y < self.height:
+                            value += self.grid[_x][_y]
+
+                blur = value / 9.0
+                
+                blur = blur * self.decay_rate
+
+                if blur < 0.01:
+                    blur = 0.0
+
+                _grid[x][y] = blur
+
+        self.grid = _grid
 
     def draw(self):
         self.trail_surface.fill((0, 0, 0, 0))
@@ -74,7 +93,7 @@ class Environment:
         screen.blit(self.trail_surface, (0, 0))
 
 def main():
-    N = 500
+    N = 100
     environment = Environment(WIDTH, HEIGHT)
     agents = [Agent((uniform(0, WIDTH), uniform(0, HEIGHT)), uniform(0, pi * 2)) for _ in range(N)]
     while 1:
@@ -84,7 +103,7 @@ def main():
 
         screen.fill(background)
 
-        environment.decay()
+        environment.diffuse_and_decay()
         environment.draw()
 
         for agent in agents:
