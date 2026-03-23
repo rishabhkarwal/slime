@@ -1,6 +1,6 @@
 from sys import exit
 import numpy as np
-from numba import njit
+from numba import njit, prange
 import pygame
 pygame.init()
 
@@ -31,16 +31,18 @@ agents_y = HEIGHT / 2 + np.sin(angles_init) * radii
 agents_angle = angles_init
 
 trail_map = np.zeros((HEIGHT, WIDTH), dtype=np.float32)
-display_array = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
+trail_map_next = np.zeros((HEIGHT, WIDTH), dtype=np.float32)
+
+display_array = np.zeros((WIDTH, HEIGHT, 3), dtype=np.uint8)
 
 bg_arr = np.array(background, dtype=np.float32)
 mid_arr = np.array(mid_colour, dtype=np.float32)
 peak_arr = np.array(peak_colour, dtype=np.float32)
 
 
-@njit
+@njit(parallel=True, fastmath=True)
 def update_agents(x_arr, y_arr, angle_arr, grid, width, height, sens_dist, sens_angle, t_speed, m_speed):
-    for i in range(len(x_arr)):
+    for i in prange(len(x_arr)):
         x = x_arr[i]
         y = y_arr[i]
         angle = angle_arr[i]
@@ -99,12 +101,12 @@ def update_agents(x_arr, y_arr, angle_arr, grid, width, height, sens_dist, sens_
         iy = int(y)
         grid[iy, ix] = min(1.0, grid[iy, ix] + 1.0)
 
-@njit
-def diffuse_and_decay(grid, decay):
+
+@njit(parallel=True, fastmath=True)
+def diffuse_and_decay(grid, new_grid, decay):
     h, w = grid.shape
-    new_grid = np.zeros_like(grid)
-    
-    for y in range(1, h - 1):
+
+    for y in prange(1, h - 1):
         for x in range(1, w - 1):
             total = (
                 grid[y-1, x-1] + grid[y-1, x] + grid[y-1, x+1] +
@@ -117,13 +119,12 @@ def diffuse_and_decay(grid, decay):
                 val = 0.0
                 
             new_grid[y, x] = val
-            
-    return new_grid
 
-@njit
+
+@njit(parallel=True, fastmath=True)
 def render_colours(grid, display, bg, mid, peak):
     h, w = grid.shape
-    for y in range(h):
+    for y in prange(h):
         for x in range(w):
             t = grid[y, x]
             if t < 0.5:
@@ -137,13 +138,13 @@ def render_colours(grid, display, bg, mid, peak):
                 g = mid[1] + (peak[1] - mid[1]) * factor
                 b = mid[2] + (peak[2] - mid[2]) * factor
             
-            display[y, x, 0] = min(max(int(r), 0), 255)
-            display[y, x, 1] = min(max(int(g), 0), 255)
-            display[y, x, 2] = min(max(int(b), 0), 255)
+            display[x, y, 0] = min(max(int(r), 0), 255)
+            display[x, y, 1] = min(max(int(g), 0), 255)
+            display[x, y, 2] = min(max(int(b), 0), 255)
 
 
 def main():
-    global agents_x, agents_y, agents_angle, trail_map
+    global agents_x, agents_y, agents_angle, trail_map, trail_map_next
     
     while 1:
         for event in pygame.event.get():
@@ -155,11 +156,15 @@ def main():
             WIDTH, HEIGHT, sensor_distance, sensor_angle, turn_speed, speed
         )
 
-        trail_map = diffuse_and_decay(trail_map, decay_rate)
+        trail_map_next.fill(0.0)
+
+        diffuse_and_decay(trail_map, trail_map_next, decay_rate)
+
+        trail_map, trail_map_next = trail_map_next, trail_map
 
         render_colours(trail_map, display_array, bg_arr, mid_arr, peak_arr)
 
-        pygame.surfarray.blit_array(screen, display_array.transpose(1, 0, 2))
+        pygame.surfarray.blit_array(screen, display_array)
 
         screen.blit(font.render(f"FPS: {clock.get_fps() :.0f}", True, accent), (10, 10))
         pygame.display.update()
